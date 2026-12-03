@@ -73,12 +73,10 @@ runs:
 
         # Add extra options
         if [ -n "$EXTRA_OPTIONS" ]; then
-          if [[ "$EXTRA_OPTIONS" == *$'\n'* || "$EXTRA_OPTIONS" == *$'\r'* ]]; then
-            echo '::error::extra-options must be a single whitespace-separated argument list.'
-            exit 1
-          fi
-          read -r -a extra_args <<< "$EXTRA_OPTIONS"
-          CMAKE_ARGS+=("${extra_args[@]}")
+          while IFS= read -r option_line; do
+            IFS=$' \t\r' read -r -a extra_args <<< "$option_line"
+            CMAKE_ARGS+=("${extra_args[@]}")
+          done <<< "$EXTRA_OPTIONS"
         fi
 
         # Run CMake
