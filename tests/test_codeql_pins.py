@@ -14,30 +14,46 @@ from yaml.nodes import MappingNode
 class UniqueKeyLoader(yaml.SafeLoader):
     """Reject duplicate explicit keys while retaining YAML merge semantics."""
 
+    def __init__(self, stream: str) -> None:
+        """Track mapping nodes for just this YAML document."""
+        super().__init__(stream)
+        self.validated_mappings: set[MappingNode] = set()
+        self.active_mappings: set[MappingNode] = set()
 
-def construct_unique_mapping(
-    loader: UniqueKeyLoader, node: MappingNode, deep: bool = False
-) -> dict[object, object]:
-    """Reject repeated explicit keys before constructing a mapping."""
-    keys: set[object] = set()
-    for key_node, _ in node.value:
-        if key_node.tag == "tag:yaml.org,2002:merge":
-            continue
-        key = loader.construct_object(key_node, deep=deep)
-        if key in keys:
+    def flatten_mapping(self, node: MappingNode) -> None:
+        """Validate explicit keys before PyYAML combines inherited mappings."""
+        if node in self.validated_mappings:
+            return
+        if node in self.active_mappings:
             raise ConstructorError(
                 "while constructing a mapping",
                 node.start_mark,
-                f"duplicate key {key!r}",
-                key_node.start_mark,
+                "recursive merge source",
+                node.start_mark,
             )
-        keys.add(key)
-    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
-
-
-UniqueKeyLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_unique_mapping
-)
+        self.active_mappings.add(node)
+        try:
+            keys: set[object] = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    key = (key_node.tag, key_node.value)
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                if key in keys:
+                    raise ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"duplicate key {key_node.value!r}",
+                        key_node.start_mark,
+                    )
+                keys.add(key)
+            # The base implementation calls this override for every merge source.
+            super().flatten_mapping(node)
+            self.validated_mappings.add(node)
+        finally:
+            self.active_mappings.remove(node)
 
 
 def codeql_references(content: str) -> list[str]:
@@ -103,3 +119,29 @@ class CodeQLPinTests(unittest.TestCase):
                 "      - uses: github/codeql-action/init@v4\n"
                 "        uses: github/codeql-action/init@" + "a" * 40 + "\n"
             )
+
+    def test_duplicate_explicit_keys_in_merge_sources_are_rejected(self) -> None:
+        """Validate inline merge sources and sources in merge sequences."""
+        for source in (
+            "{timeout-minutes: 1, timeout-minutes: 2}",
+            "[{timeout-minutes: 1, timeout-minutes: 2}]",
+        ):
+            with self.subTest(source=source), self.assertRaises(ConstructorError):
+                codeql_references(f"jobs: {{scan: {{steps: [{{<<: {source}}}]}}}}")
+
+    def test_recursive_merge_sources_are_rejected(self) -> None:
+        """Report an invalid merge cycle without unbounded recursion."""
+        with self.assertRaisesRegex(ConstructorError, "recursive merge source"):
+            codeql_references("jobs: {scan: &scan {<<: *scan}}")
+
+    def test_overrides_and_reused_merge_sources_are_allowed(self) -> None:
+        """Check each source once without treating inherited keys as explicit duplicates."""
+        document = """defaults: &defaults {timeout-minutes: 1}
+job_defaults: &job_defaults {<<: *defaults, timeout-minutes: 2}
+jobs:
+  scan: {<<: *job_defaults, timeout-minutes: 3, steps: []}
+  check: {<<: *job_defaults, steps: []}
+"""
+        jobs = yaml.load(document, Loader=UniqueKeyLoader)["jobs"]
+        self.assertEqual(jobs["scan"]["timeout-minutes"], 3)
+        self.assertEqual(jobs["check"]["timeout-minutes"], 2)
