@@ -73,7 +73,10 @@ runs:
 
         # Add extra options
         if [ -n "$EXTRA_OPTIONS" ]; then
-          CMAKE_ARGS+=($EXTRA_OPTIONS)
+          while IFS= read -r option_line; do
+            IFS=$' \t\r' read -r -a extra_args <<< "$option_line"
+            CMAKE_ARGS+=("${extra_args[@]}")
+          done <<< "$EXTRA_OPTIONS"
         fi
 
         # Run CMake

@@ -37,6 +37,10 @@
 
 ## Notes
 
+`extra-options` accepts multiple lines and splits each line on spaces, tabs, and carriage returns.
+Wildcard and quote characters are passed literally rather than interpreted by the shell.
+CMake presets, compiler choices, source scripts, and configuration options can still execute code and must belong to a caller-authorized snapshot and trusted build environment.
+
 > [!NOTE]
 > This action requires the `ghcr.io/framework-r-d/phlex-ci` container image
 > (sources `/entrypoint.sh` to activate the Spack environment).
